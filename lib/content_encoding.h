@@ -30,6 +30,15 @@ struct Curl_cwriter;
 /* returns an allocated string or NULL */
 char *Curl_get_content_encodings(void);
 
+#ifdef HAVE_LIBZ
+/* NULL if libz can't be opened */
+const char *Curl_zlib_version(void);
+#endif
+#ifdef HAVE_ZSTD
+/* 0 if libzstd can't be opened */
+unsigned int Curl_zstd_version(void);
+#endif
+
 CURLcode Curl_build_unencoding_stack(struct Curl_easy *data,
                                      const char *enclist, int is_transfer);
 #endif /* HEADER_CURL_CONTENT_ENCODING_H */

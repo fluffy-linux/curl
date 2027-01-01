@@ -24737,19 +24737,15 @@ printf "%s\n" "$as_me: WARNING: configure found only the libz header file, not t
 
 printf "%s\n" "#define HAVE_LIBZ 1" >>confdefs.h
 
-    LIBS="$ZLIB_LIBS $clean_LIBS"
+    LIBS=$clean_LIBS
 
-        AMFIXLIB="1"
     { printf "%s\n" "$as_me:${as_lineno-$LINENO}: found both libz and libz.h header" >&5
 printf "%s\n" "$as_me: found both libz and libz.h header" >&6;}
-        if test "$curl_cv_android" = "no"; then
-      LIBCURL_PC_REQUIRES_PRIVATE="$LIBCURL_PC_REQUIRES_PRIVATE zlib"
-    fi
     curl_zlib_msg="enabled"
   fi
 fi
 
- if test "$AMFIXLIB" = "1"; then
+ if false; then
   HAVE_LIBZ_TRUE=
   HAVE_LIBZ_FALSE='#'
 else
@@ -25726,7 +25722,7 @@ done
 printf "%s\n" "$as_me: Added $DIR_ZSTD to CURL_LIBRARY_PATH" >&6;}
       fi
     fi
-    LIBCURL_PC_REQUIRES_PRIVATE="$LIBCURL_PC_REQUIRES_PRIVATE libzstd"
+        LIBS=$CLEANLIBS
   else
         LDFLAGS=$CLEANLDFLAGS
     LDFLAGSPC=$CLEANLDFLAGSPC

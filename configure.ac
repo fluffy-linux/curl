@@ -1549,21 +1549,16 @@ else
     dnl both header and lib were found!
     AC_SUBST(HAVE_LIBZ)
     AC_DEFINE(HAVE_LIBZ, 1, [if zlib is available])
-    LIBS="$ZLIB_LIBS $clean_LIBS"
+    dnl content_encoding.c opens libz: nothing links it
+    LIBS=$clean_LIBS
 
-    dnl replace 'HAVE_LIBZ' in the automake makefile.ams
-    AMFIXLIB="1"
     AC_MSG_NOTICE([found both libz and libz.h header])
-    dnl Android does not provide zlib.pc
-    if test "$curl_cv_android" = "no"; then
-      LIBCURL_PC_REQUIRES_PRIVATE="$LIBCURL_PC_REQUIRES_PRIVATE zlib"
-    fi
     curl_zlib_msg="enabled"
   fi
 fi
 
-dnl set variable for use in automakefile(s)
-AM_CONDITIONAL(HAVE_LIBZ, test "$AMFIXLIB" = "1")
+dnl the curl tool's manual isn't compressed, or the tool would link libz
+AM_CONDITIONAL(HAVE_LIBZ, false)
 AC_SUBST(ZLIB_LIBS)
 
 dnl **********************************************************************
@@ -1747,7 +1742,8 @@ if test "x$OPT_ZSTD" != "xno"; then
         AC_MSG_NOTICE([Added $DIR_ZSTD to CURL_LIBRARY_PATH])
       fi
     fi
-    LIBCURL_PC_REQUIRES_PRIVATE="$LIBCURL_PC_REQUIRES_PRIVATE libzstd"
+    dnl content_encoding.c opens libzstd: nothing links it
+    LIBS=$CLEANLIBS
   else
     dnl no zstd, revert back to clean variables
     LDFLAGS=$CLEANLDFLAGS

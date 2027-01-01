@@ -29,6 +29,7 @@
 
 #include "urldata.h"
 #include "vtls/vtls.h"
+#include "content_encoding.h"
 #include "http2.h"
 #include "vssh/ssh.h"
 #include "vquic/vquic.h"
@@ -46,10 +47,6 @@
 #include <libpsl.h>
 #endif
 
-#ifdef HAVE_LIBZ
-#include <zlib.h>
-#endif
-
 #ifdef HAVE_BROTLI
 #ifdef CURL_HAVE_DIAG
 /* Ignore -Wvla warnings in brotli headers */
@@ -60,10 +57,6 @@
 #ifdef CURL_HAVE_DIAG
 #pragma GCC diagnostic pop
 #endif
-#endif
-
-#ifdef HAVE_ZSTD
-#include <zstd.h>
 #endif
 
 #ifdef USE_GSASL
@@ -88,7 +81,7 @@ static void brotli_version(char *buf, size_t bufsz)
 #ifdef HAVE_ZSTD
 static void zstd_version(char *buf, size_t bufsz)
 {
-  unsigned int version = ZSTD_versionNumber();
+  unsigned int version = Curl_zstd_version();
   unsigned int major = version / (100 * 100);
   unsigned int minor = (version - (major * 100 * 100)) / 100;
   unsigned int patch = version - (major * 100 * 100) - (minor * 100);
@@ -200,16 +193,21 @@ char *curl_version(void)
   src[i++] = ssl_version;
 #endif
 #ifdef HAVE_LIBZ
-  curl_msnprintf(z_version, sizeof(z_version), "zlib/%s", zlibVersion());
-  src[i++] = z_version;
+  if(Curl_zlib_version()) {
+    curl_msnprintf(z_version, sizeof(z_version), "zlib/%s",
+                   Curl_zlib_version());
+    src[i++] = z_version;
+  }
 #endif
 #ifdef HAVE_BROTLI
   brotli_version(br_version, sizeof(br_version));
   src[i++] = br_version;
 #endif
 #ifdef HAVE_ZSTD
-  zstd_version(zstd_ver, sizeof(zstd_ver));
-  src[i++] = zstd_ver;
+  if(Curl_zstd_version()) {
+    zstd_version(zstd_ver, sizeof(zstd_ver));
+    src[i++] = zstd_ver;
+  }
 #endif
 #ifdef USE_ARES
   curl_msnprintf(cares_version, sizeof(cares_version),
@@ -410,6 +408,20 @@ static int ech_present(curl_version_info_data *info)
 }
 #endif
 
+#ifdef HAVE_LIBZ
+static int libz_present(curl_version_info_data *info)
+{
+  return !!info->libz_version;
+}
+#endif
+
+#ifdef HAVE_ZSTD
+static int zstd_present(curl_version_info_data *info)
+{
+  return !!info->zstd_ver_num;
+}
+#endif
+
 /*
  * Features table.
  *
@@ -483,7 +495,7 @@ static const struct feat features_table[] = {
   FEATURE("Largefile",   NULL,                CURL_VERSION_LARGEFILE),
 #endif
 #ifdef HAVE_LIBZ
-  FEATURE("libz",        NULL,                CURL_VERSION_LIBZ),
+  FEATURE("libz",        libz_present,        CURL_VERSION_LIBZ),
 #endif
 #ifdef CURL_WITH_MULTI_SSL
   FEATURE("MultiSSL",    NULL,                CURL_VERSION_MULTI_SSL),
@@ -529,7 +541,7 @@ static const struct feat features_table[] = {
   FEATURE("UnixSockets", NULL,                CURL_VERSION_UNIX_SOCKETS),
 #endif
 #ifdef HAVE_ZSTD
-  FEATURE("zstd",        NULL,                CURL_VERSION_ZSTD),
+  FEATURE("zstd",        zstd_present,        CURL_VERSION_ZSTD),
 #endif
   {NULL,                 NULL,                0}
 };
@@ -605,7 +617,7 @@ curl_version_info_data *curl_version_info(CURLversion stamp)
 #endif
 
 #ifdef HAVE_LIBZ
-  version_info.libz_version = zlibVersion();
+  version_info.libz_version = Curl_zlib_version();
   /* libz left NULL if non-existing */
 #endif
 #ifdef USE_ARES
@@ -633,9 +645,11 @@ curl_version_info_data *curl_version_info(CURLversion stamp)
 #endif
 
 #ifdef HAVE_ZSTD
-  version_info.zstd_ver_num = ZSTD_versionNumber();
-  zstd_version(zstd_buffer, sizeof(zstd_buffer));
-  version_info.zstd_version = zstd_buffer;
+  version_info.zstd_ver_num = Curl_zstd_version();
+  if(version_info.zstd_ver_num) {
+    zstd_version(zstd_buffer, sizeof(zstd_buffer));
+    version_info.zstd_version = zstd_buffer;
+  }
 #endif
 
 #ifdef USE_NGHTTP2

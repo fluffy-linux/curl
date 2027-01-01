@@ -62,11 +62,80 @@
 #define DECOMPRESS_BUFFER_SIZE 16384 /* buffer size for decompressed data */
 #endif
 
+#if defined(HAVE_LIBZ) || defined(HAVE_ZSTD)
+/*
+ * libz and libzstd are opened when it is first asked what curl can decode,
+ * or when something to decode comes: a program that wants no compressed
+ * content needs neither installed.
+ */
+#include <dlfcn.h>
+#include <pthread.h>
+
+/* https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define DLOPEN_NOTE(name, json_)                                          \
+  static const struct {                                                   \
+    unsigned int namesz, descsz, type;                                    \
+    char vendor[4];                                                       \
+    char json[sizeof(json_)];                                             \
+  } name ## _note                                                         \
+  __attribute__((used, aligned(4), section(".note.dlopen"))) =            \
+    { 4, sizeof(json_), 0x407c0c0a, { 'F', 'D', 'O', 0 }, json_ }
+
+#define DL_DECLARE(symbol) static __typeof__(symbol) *dl_ ## symbol;
+#define DL_LOAD(symbol)                                                   \
+  || ((*(void **)&dl_ ## symbol = dlsym(lib, #symbol)) == NULL)
+
+/* name_error(): why the library can't be used, or NULL */
+#define DL_LIBRARY(name, soname, SYMBOLS)                                 \
+  DLOPEN_NOTE(name, "[{\"feature\":\"" #name "\","                         \
+              "\"description\":\"Decode content compressed with " #name    \
+              "\",\"priority\":\"recommended\",\"soname\":[\"" soname       \
+              "\"]}]");                                                   \
+  SYMBOLS(DL_DECLARE)                                                     \
+  static char name ## _message[256];                                      \
+  static void name ## _open(void)                                         \
+  {                                                                       \
+    void *lib = dlopen(soname, RTLD_NOW);                                 \
+    if(!lib SYMBOLS(DL_LOAD))                                             \
+      curl_msnprintf(name ## _message, sizeof(name ## _message), "%s",    \
+                     dlerror());                                          \
+  }                                                                       \
+  static const char *name ## _error(void)                                 \
+  {                                                                       \
+    static pthread_once_t once = PTHREAD_ONCE_INIT;                       \
+    (void)pthread_once(&once, name ## _open);                             \
+    return name ## _message[0] ? name ## _message : NULL;                 \
+  }
+
+static CURLcode process_missing(struct Curl_easy *data,
+                                struct Curl_cwriter *writer,
+                                const char *message)
+{
+  failf(data, "Cannot decode %s content: %s", writer->cwt->name, message);
+  return CURLE_BAD_CONTENT_ENCODING;
+}
+#endif
+
 #ifdef HAVE_LIBZ
 
 #if !defined(ZLIB_VERNUM) || (ZLIB_VERNUM < 0x1252)
 #error "requires zlib 1.2.5.2 or newer"
 #endif
+
+#define ZLIB_SYMBOLS(_)                                                   \
+  _(inflateInit_) _(inflateInit2_) _(inflateReset2) _(inflate)            \
+  _(inflateEnd) _(zlibVersion)
+DL_LIBRARY(zlib, "libz.so.1", ZLIB_SYMBOLS)
+#define inflateInit_  dl_inflateInit_
+#define inflateInit2_ dl_inflateInit2_
+#define inflateReset2 dl_inflateReset2
+#define inflate       dl_inflate
+#define inflateEnd    dl_inflateEnd
+
+const char *Curl_zlib_version(void)
+{
+  return zlib_error() ? NULL : dl_zlibVersion();
+}
 
 typedef enum {
   ZLIB_UNINIT,               /* uninitialized */
@@ -246,6 +315,9 @@ static CURLcode deflate_do_init(struct Curl_easy *data,
   struct zlib_writer *zp = (struct zlib_writer *)writer;
   z_stream *z = &zp->z; /* zlib state structure */
 
+  if(zlib_error())
+    return CURLE_OK; /* an error when there is something to decode */
+
   /* Initialize zlib */
   z->zalloc = (alloc_func)zalloc_cb;
   z->zfree = (free_func)zfree_cb;
@@ -265,6 +337,9 @@ static CURLcode deflate_do_write(struct Curl_easy *data,
 
   if(!(type & CLIENTWRITE_BODY) || !nbytes)
     return Curl_cwriter_write(data, writer->next, type, buf, nbytes);
+
+  if(zlib_error())
+    return process_missing(data, writer, zlib_error());
 
   /* Set the compressed input when this function is called */
   z->next_in = (z_const Bytef *)buf;
@@ -305,6 +380,9 @@ static CURLcode gzip_do_init(struct Curl_easy *data,
   struct zlib_writer *zp = (struct zlib_writer *)writer;
   z_stream *z = &zp->z; /* zlib state structure */
 
+  if(zlib_error())
+    return CURLE_OK; /* an error when there is something to decode */
+
   /* Initialize zlib */
   z->zalloc = (alloc_func)zalloc_cb;
   z->zfree = (free_func)zfree_cb;
@@ -325,6 +403,9 @@ static CURLcode gzip_do_write(struct Curl_easy *data,
 
   if(!(type & CLIENTWRITE_BODY) || !nbytes)
     return Curl_cwriter_write(data, writer->next, type, buf, nbytes);
+
+  if(zlib_error())
+    return process_missing(data, writer, zlib_error());
 
   if(zp->zlib_init == ZLIB_INIT_GZIP) {
     /* Let zlib handle the gzip decompression entirely */
@@ -491,6 +572,20 @@ static const struct Curl_cwtype brotli_encoding = {
 #endif
 
 #ifdef HAVE_ZSTD
+#define ZSTD_SYMBOLS(_)                                                   \
+  _(ZSTD_createDStream) _(ZSTD_decompressStream) _(ZSTD_freeDStream)      \
+  _(ZSTD_isError) _(ZSTD_versionNumber)
+DL_LIBRARY(zstd, "libzstd.so.1", ZSTD_SYMBOLS)
+#define ZSTD_createDStream    dl_ZSTD_createDStream
+#define ZSTD_decompressStream dl_ZSTD_decompressStream
+#define ZSTD_freeDStream      dl_ZSTD_freeDStream
+#define ZSTD_isError          dl_ZSTD_isError
+
+unsigned int Curl_zstd_version(void)
+{
+  return zstd_error() ? 0 : dl_ZSTD_versionNumber();
+}
+
 /* Zstd writer. */
 struct zstd_writer {
   struct Curl_cwriter super;
@@ -519,6 +614,9 @@ static CURLcode zstd_do_init(struct Curl_easy *data,
 
   (void)data;
 
+  if(zstd_error())
+    return CURLE_OK; /* an error when there is something to decode */
+
 #ifdef ZSTD_STATIC_LINKING_ONLY
   zp->zds = ZSTD_createDStream_advanced((ZSTD_customMem) {
     .customAlloc = Curl_zstd_alloc,
@@ -545,6 +643,9 @@ static CURLcode zstd_do_write(struct Curl_easy *data,
 
   if(!(type & CLIENTWRITE_BODY) || !nbytes)
     return Curl_cwriter_write(data, writer->next, type, buf, nbytes);
+
+  if(zstd_error())
+    return process_missing(data, writer, zstd_error());
 
   in.pos = 0;
   in.src = buf;
@@ -635,6 +736,20 @@ static const struct Curl_cwtype * const transfer_unencoders[] = {
   NULL
 };
 
+/* Whether the library that an encoding needs is there. */
+static bool encoding_present(const struct Curl_cwtype *ce)
+{
+#ifdef HAVE_LIBZ
+  if(ce == &deflate_encoding || ce == &gzip_encoding)
+    return !zlib_error();
+#endif
+#ifdef HAVE_ZSTD
+  if(ce == &zstd_encoding)
+    return !zstd_error();
+#endif
+  return TRUE;
+}
+
 /* Return the list of comma-separated names of supported encodings.
  */
 char *Curl_get_content_encodings(void)
@@ -646,7 +761,8 @@ char *Curl_get_content_encodings(void)
 
   for(cep = general_unencoders; *cep && !result; cep++) {
     const struct Curl_cwtype *ce = *cep;
-    if(!curl_strequal(ce->name, CONTENT_ENCODING_DEFAULT)) {
+    if(!curl_strequal(ce->name, CONTENT_ENCODING_DEFAULT) &&
+       encoding_present(ce)) {
       if(curlx_dyn_len(&enc))
         result = curlx_dyn_addn(&enc, ", ", 2);
       if(!result)

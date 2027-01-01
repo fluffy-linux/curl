@@ -2926,7 +2926,7 @@ static CURLcode http_add_hd(struct Curl_easy *data,
   case H1_HD_TE:
 #ifdef HAVE_LIBZ
     if(!Curl_checkheaders(data, STRCONST("TE")) &&
-       data->set.http_transfer_encoding) {
+       data->set.http_transfer_encoding && Curl_zlib_version()) {
       data->state.http_hd_te = TRUE;
       result = curlx_dyn_add(req, "TE: gzip\r\n");
     }
